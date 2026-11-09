@@ -45,7 +45,9 @@ GREEN, AMBER, RED = "#4caf7a", "#e0a030", "#e05252"
 FONT = ("Malgun Gothic", 9)
 FONT_BOLD = ("Malgun Gothic", 9, "bold")
 FONT_SMALL = ("Malgun Gothic", 8)
+FONT_SMALL_BOLD = ("Malgun Gothic", 8, "bold")
 BAR_W, BAR_H = 150, 6
+DOCK_COLLAPSE_SECS = 10  # 작업표시줄에서 펼친 창은 마우스가 이만큼 벗어나 있으면 다시 접는다
 
 
 def load_json(path, default):
@@ -106,6 +108,7 @@ class Section:
     def __init__(self, parent, key, title, collapsed, on_toggle):
         self.key, self.collapsed, self.on_toggle = key, collapsed, on_toggle
         self.rows, self.err, self.updated = None, None, None
+        self._rendered = None
         self.frame = tk.Frame(parent, bg=BG)
         self.frame.pack(fill="x", pady=(8, 0))
         head = tk.Frame(self.frame, bg=BG)
@@ -150,6 +153,9 @@ class Section:
         self.status.config(text=text, fg=AMBER if self.err and self.collapsed else MUTED)
 
     def _render(self):
+        if self._rendered == (self.rows, self.err):  # 내용이 그대로면 다시 그리지 않아 깜빡임을 막는다
+            return
+        self._rendered = (self.rows, self.err)
         for w in self.body.winfo_children():
             w.destroy()
         r = 0
@@ -218,9 +224,13 @@ class Widget:
         self.startup = tk.BooleanVar(value=os.path.exists(STARTUP_PATH))
         self.alerts_on = tk.BooleanVar()
         self.auto_hide = tk.BooleanVar(value=self.state.get("auto_hide", True))
+        self.dock = tk.BooleanVar(value=self.state.get("dock", False))
+        self.dock_idle = 0
+        self._summary_parts = None
+        self._summary_labels = []
         self.mini = False
         self.load()
-        if self.state.get("mini"):
+        if self.state.get("mini") or self.dock.get():
             self.toggle_mini()
         self._place()
         self.root.update_idletasks()
@@ -228,6 +238,7 @@ class Widget:
         self.fs_watcher = fullscreen.FullscreenWatcher(self.hwnd)
         self.fs_hidden = False
         self.root.after(1000, self._watch_fullscreen)
+        self.root.after(1000, self._watch_dock)
         self.root.after(300, self._poll)
         self.root.after(30000, self._tick)
 
@@ -328,6 +339,38 @@ class Widget:
             log_exception()
         self.root.after(1000, self._watch_fullscreen)
 
+    def _watch_dock(self):
+        try:
+            if self.dock.get() and not self.fs_hidden:
+                fullscreen.keep_topmost(self.hwnd)
+                if not (self.drag and self.drag[2]):
+                    self._place_docked()  # 작업표시줄 크기나 해상도가 바뀌어도 따라간다
+                if not self.mini:
+                    self.dock_idle = 0 if self._pointer_inside() else self.dock_idle + 1
+                    if self.dock_idle >= DOCK_COLLAPSE_SECS:
+                        self.toggle_mini()
+        except Exception:  # noqa: BLE001 — 감시 루프가 멈추지 않게
+            log_exception()
+        self.root.after(1000, self._watch_dock)
+
+    def _pointer_inside(self):
+        px, py = self.root.winfo_pointerxy()
+        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+        return x <= px < x + self.root.winfo_width() and y <= py < y + self.root.winfo_height()
+
+    def _toggle_dock(self):
+        self.state["dock"] = self.dock.get()
+        if self.dock.get():
+            area = fullscreen.work_area(self.root.winfo_x() + 20, self.root.winfo_y() + 10)
+            self.state["dock_y"] = area.top + 10  # 지금 있는 모니터의 작업표시줄에 붙인다
+            self.state.pop("dock_right", None)
+            if not self.mini:
+                self.toggle_mini()
+        self._sync_buttons()
+        self._update_summary()
+        self._place()
+        save_json(STATE_PATH, self.state)
+
     def _toggle_auto_hide(self):
         self.state["auto_hide"] = self.auto_hide.get()
         save_json(STATE_PATH, self.state)
@@ -341,26 +384,51 @@ class Widget:
         widget.bind("<ButtonRelease-1>", lambda e: cmd() if not (self.drag and self.drag[2]) else None)
 
     def _update_summary(self):
-        for w in self.summary.winfo_children():
-            w.destroy()
         items = []
         for s in self.sections:
             row = next((r for r in s.rows or [] if r.percent is not None), None)
             extras = [r for r in s.rows or [] if r.mini and r.value and r is not row]
             if row:
                 items.append((s.short, row.value, bar_color(float(row.percent)), extras))
+        docked = self.dock.get() and self.mini  # 작업표시줄 위에서는 폭을 줄이려고 시계처럼 두 줄로 쌓는다
+        font, bold = (FONT_SMALL, FONT_SMALL_BOLD) if docked else (FONT, FONT_BOLD)
+        parts = []  # 항목마다 [(글자, 글꼴, 색, 왼쪽 여백)]
         for i, (name, value, color, extras) in enumerate(items or [("AI 사용량", "", FG, [])]):
-            if i:
-                tk.Label(self.summary, text="·", font=FONT, fg=MUTED, bg=BG).pack(side="left", padx=4)
-            tk.Label(self.summary, text=name, font=FONT, fg=MUTED, bg=BG).pack(side="left")
-            tk.Label(self.summary, text=value, font=FONT_BOLD, fg=color, bg=BG).pack(side="left", padx=(3, 0))
+            item = [("·", font, MUTED, 4)] if i and not docked else []
+            item += [(name, font, MUTED, 0), (value, bold, color, 3)]
             for extra in extras:
                 if isinstance(extra.mini, str):
-                    tk.Label(self.summary, text=extra.mini, font=FONT, fg=MUTED, bg=BG).pack(side="left", padx=(4, 0))
+                    item.append((extra.mini, font, MUTED, 4))
                 color = bar_color(float(extra.percent)) if extra.percent is not None else FG
-                tk.Label(self.summary, text=extra.value, font=FONT, fg=color, bg=BG).pack(side="left", padx=(3, 0))
+                item.append((extra.value, font, color, 3))
+            parts.append(item)
+
+        # 값만 바뀌었으면 그 글자만 고친다. 지우고 다시 만들면 갱신 때마다 깜빡인다.
+        def layout(ps):
+            return [[(p[1], p[3]) for p in item] for item in ps]
+        flat = [p for item in parts for p in item]
+        if self._summary_parts is not None and layout(self._summary_parts) == layout(parts):
+            old = [p for item in self._summary_parts for p in item]
+            for label, before, after in zip(self._summary_labels, old, flat):
+                if before != after:
+                    label.config(text=after[0], fg=after[2])
+            self._summary_parts = parts
+            return
+
         for w in self.summary.winfo_children():
-            self._click(w, self.toggle_mini)
+            w.destroy()
+        self._summary_parts, self._summary_labels = parts, []
+        for i, item in enumerate(parts):
+            parent = self.summary
+            if docked:
+                parent = tk.Frame(self.summary, bg=BG)
+                parent.grid(row=i % 2, column=i // 2, sticky="w", padx=(0 if i < 2 else 10, 0))
+                self._click(parent, self.toggle_mini)
+            for text, fnt, fg, gap in item:
+                label = tk.Label(parent, text=text, font=fnt, fg=fg, bg=BG)
+                label.pack(side="left", padx=(gap, 4 if text == "·" else 0))
+                self._click(label, self.toggle_mini)
+                self._summary_labels.append(label)
 
     def toggle_mini(self):
         self.mini = not self.mini
@@ -377,9 +445,21 @@ class Widget:
             self.top.pack_configure(pady=(6, 0))
             self.content.pack(fill="both", padx=10, pady=(0, 8))
             self.buttons["mini"].config(text="—")
+        self.dock_idle = 0
+        self._sync_buttons()
         self.state["mini"] = self.mini
         save_json(STATE_PATH, self.state)
         self._keep_on_screen()
+
+    def _sync_buttons(self):
+        """작업표시줄 위 한 줄에서는 폭을 줄이려고 버튼을 숨긴다(같은 기능이 우클릭 메뉴에 있음)."""
+        for btn in self.buttons.values():
+            btn.pack_forget()
+        if not (self.dock.get() and self.mini):
+            for btn in self.buttons.values():
+                btn.pack(side="right")
+        if self.mini:
+            self.top.pack_configure(pady=2 if self.dock.get() else 6)
 
     def set_opacity(self, value):
         value = round(max(0.2, min(1.0, value)), 2)
@@ -403,6 +483,9 @@ class Widget:
 
     def _keep_on_screen(self):
         """창이 커져 모니터 밖으로 삐져나가면, 지금 있는 모니터 안으로만 당겨 온다."""
+        if self.dock.get():
+            self._place_docked()
+            return
         self.root.update_idletasks()
         x0, y0 = self.root.winfo_x(), self.root.winfo_y()
         w, h = self.root.winfo_width(), self.root.winfo_height()
@@ -424,6 +507,9 @@ class Widget:
 
     # ---- 창 위치 / 드래그 ----
     def _place(self):
+        if self.dock.get():
+            self._place_docked()
+            return
         self.root.update_idletasks()
         x, y = self.state.get("x"), self.state.get("y")
         # 저장된 위치가 어느 모니터에든 있으면 그대로 (모니터를 뺐으면 메인 모니터 오른쪽 위로)
@@ -431,6 +517,29 @@ class Widget:
             area = fullscreen.work_area(0, 0)
             x, y = area.right - self.root.winfo_reqwidth() - 24, area.top + 48
         self.root.geometry(f"+{x}+{y}")
+
+    def _place_docked(self, right=None):
+        """접으면 작업표시줄 안, 펼치면 그 바로 위. 값이 길어져도 자리가 밀리지 않게 오른쪽 끝을 고정한다.
+        작업표시줄이 자동 숨김이거나 세로로 있으면 들어갈 자리가 없으니 작업 영역 아래쪽에 붙인다."""
+        self.root.update_idletasks()
+        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
+        right = self.state.get("dock_right") if right is None else right
+        mon, work = fullscreen.monitor_rects(right - w // 2 if right is not None else self.root.winfo_x(),
+                                             self.state.get("dock_y", self.root.winfo_y()))
+        if right is None:
+            tray = fullscreen.tray_left(mon)
+            right = tray - 8 if tray is not None else mon.right - 200
+        x = max(mon.left, min(right - w, mon.right - w))
+        self.state["dock_right"], self.state["dock_y"] = x + w, mon.top + 10
+        bottom_bar, top_bar = mon.bottom - work.bottom, work.top - mon.top
+        if self.mini and h <= bottom_bar:
+            y = work.bottom + (bottom_bar - h) // 2
+        elif self.mini and h <= top_bar:
+            y = mon.top + (top_bar - h) // 2
+        else:
+            y = work.top if top_bar and not bottom_bar else work.bottom - h
+        if (x, y) != (self.root.winfo_x(), self.root.winfo_y()):
+            self.root.geometry(f"+{x}+{y}")
 
     def _drag_start(self, e):
         self.drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y(), False)
@@ -442,8 +551,12 @@ class Widget:
         x, y = e.x_root - dx, e.y_root - dy
         if abs(x - self.root.winfo_x()) + abs(y - self.root.winfo_y()) > 2:
             self.drag = (dx, dy, True)
-            self.root.geometry(f"+{x}+{y}")
-            self.state["x"], self.state["y"] = x, y
+            if self.dock.get():  # 작업표시줄을 따라 가로로만 움직인다
+                self.state["dock_y"] = e.y_root
+                self._place_docked(x + self.root.winfo_reqwidth())
+            else:
+                self.root.geometry(f"+{x}+{y}")
+                self.state["x"], self.state["y"] = x, y
             if self._save_job:
                 self.root.after_cancel(self._save_job)
             self._save_job = self.root.after(400, lambda: save_json(STATE_PATH, self.state))
@@ -463,6 +576,7 @@ class Widget:
         m.add_command(label="설정 다시 불러오기", command=self.load)
         thresholds = "·".join(str(t) for t in self.alerts.thresholds)
         m.add_checkbutton(label=f"한도 알림 ({thresholds}%)", variable=self.alerts_on, command=self._toggle_alerts)
+        m.add_checkbutton(label="작업 표시줄에 붙이기", variable=self.dock, command=self._toggle_dock)
         m.add_checkbutton(label="전체화면일 때 숨기기", variable=self.auto_hide, command=self._toggle_auto_hide)
         m.add_checkbutton(label="Windows 시작 시 실행", variable=self.startup, command=self._toggle_startup)
         m.add_separator()

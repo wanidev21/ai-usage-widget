@@ -63,6 +63,7 @@ grok_extension/       크롬 MV3 확장. 3분마다 grok.com 내부 RPC와 chatg
 - **Grok 확장의 쿠키**: grok.com 쿠키는 확장 안에서 `declarativeNetRequest`로 RPC 요청에만 붙이고 위젯으로는 보내지 않는다. 이 원칙을 지킨다.
 - **Win32 ctypes 선언**(`argtypes`/`restype`)은 프로세스 전체에서 공유되므로 `fullscreen.py` 한 곳에서만 한다.
 - **듀얼 모니터**: 보조 모니터는 음수 좌표일 수 있다. 위치 복원(`_place`)은 저장 좌표가 어느 모니터에든 있으면 그대로 두고, 화면 밖으로 넘친 경우(`_keep_on_screen`)에는 현재 모니터 안으로만 당긴다.
+- **작업표시줄 모드**(`state["dock"]`): `_place_docked()`가 위치를 정한다. 값 길이가 변해도 자리가 밀리지 않게 왼쪽이 아니라 오른쪽 끝(`dock_right`)을 저장하고, 모니터는 `dock_y`로 고른다. `x`, `y`는 일반 모드 위치라 건드리지 않는다. 작업표시줄을 클릭하면 위젯 위로 올라오므로 `_watch_dock`이 1초마다 `keep_topmost`를 부른다.
 - **DPI**: `SetProcessDpiAwareness(1)`을 켠 상태에서 좌표를 계산한다.
 - **파일 인코딩**: `load_json`은 메모장이 붙이는 BOM 때문에 `utf-8-sig`로 읽는다. 시작 프로그램 `.vbs`는 `utf-16`으로 쓴다.
 - **git에 올리지 않는 파일**(.gitignore): `config.json`(키 포함 가능), `state.json`, `data/`, `widget.log`. 예시 설정을 바꿀 때는 `config.example.json`과 `DEFAULT_CONFIG`를 함께 맞춘다(추정: 두 내용이 같도록 관리).

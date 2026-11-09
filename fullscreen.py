@@ -24,6 +24,10 @@ user32.GetMonitorInfoW.argtypes = [W.HMONITOR, ctypes.POINTER(_MonitorInfo)]
 user32.GetAncestor.argtypes = [W.HWND, ctypes.c_uint]
 user32.GetAncestor.restype = W.HWND
 user32.SetWindowPos.argtypes = [W.HWND, W.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+user32.FindWindowW.argtypes = [W.LPCWSTR, W.LPCWSTR]
+user32.FindWindowW.restype = W.HWND
+user32.FindWindowExW.argtypes = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR]
+user32.FindWindowExW.restype = W.HWND
 
 MONITOR_DEFAULTTONEAREST = 2
 GA_ROOT = 2
@@ -46,6 +50,23 @@ def work_area(x, y, nearest=True):
     nearest=False면 그 점이 어느 모니터에도 없을 때 None."""
     monitor = user32.MonitorFromPoint(W.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST if nearest else 0)
     return _monitor_info(monitor).rcWork if monitor else None
+
+
+def monitor_rects(x, y):
+    """(x, y)에서 가장 가까운 모니터의 (전체 영역, 작업 영역)."""
+    info = _monitor_info(user32.MonitorFromPoint(W.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST))
+    return info.rcMonitor, info.rcWork
+
+
+def tray_left(mon):
+    """모니터 mon에 있는 주 작업표시줄의 알림 영역(시계 포함) 왼쪽 x. 없으면 None."""
+    tray = user32.FindWindowW("Shell_TrayWnd", None)
+    notify = user32.FindWindowExW(tray, None, "TrayNotifyWnd", None) if tray else None
+    if not notify:
+        return None
+    rect = W.RECT()
+    user32.GetWindowRect(notify, ctypes.byref(rect))
+    return rect.left if mon.left <= rect.left < mon.right and mon.top <= rect.top < mon.bottom else None
 
 
 def toplevel(hwnd):
@@ -95,6 +116,11 @@ class FullscreenWatcher:
 
 def hide(hwnd):
     user32.ShowWindow(hwnd, SW_HIDE)
+
+
+def keep_topmost(hwnd):
+    """작업표시줄을 클릭하면 작업표시줄이 위젯 위로 올라오므로 다시 맨 위로 올린다."""
+    user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
 def show(hwnd):
