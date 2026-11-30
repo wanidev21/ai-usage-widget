@@ -19,6 +19,7 @@ CREDENTIALS = os.path.join(os.path.expanduser("~"), ".claude", ".credentials.jso
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"  # Claude Code의 OAuth 클라이언트 ID
 REFRESH_RETRY_SECS = 600  # 갱신에 실패해도 이보다 자주 시도하지 않음
+WRITE_RETRIES = 6         # 로그인 파일 바꿔치기 재시도 횟수 (0.5초 간격)
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 LIMIT_LABELS = {"session": "세션 (5시간)", "weekly_all": "주간 (전체)"}
 MINI_LABELS = {"weekly_all": "주간", "seven_day": "주간"}  # 최소화 요약에 덧붙일 한도
@@ -38,6 +39,7 @@ class ClaudePlan(Provider):
     def __init__(self, options):
         super().__init__(options)
         self._refresh_retry_at = 0.0
+        self._unsaved = None  # 갱신은 됐지만 파일에 못 쓴 oauth (다음 조회 때 다시 저장 시도)
 
     def fetch(self):
         return self.rows(self.fetch_raw())
@@ -45,9 +47,13 @@ class ClaudePlan(Provider):
     def fetch_raw(self):
         """API 원본 응답. 리셋까지 남은 시간은 rows()에서 매번 다시 계산한다."""
         oauth = self._read_oauth()
+        if self._expired(oauth) and self._unsaved:
+            oauth = self._retry_unsaved(oauth)
         if self._expired(oauth):
             self._refresh_token()
             oauth = self._read_oauth()
+            if self._expired(oauth) and self._unsaved:
+                oauth = self._unsaved
         if self._expired(oauth):
             raise ProviderError("토큰 만료 — 갱신 실패, 10분 뒤 재시도 (계속되면 claude → /login)")
         plan = oauth.get("subscriptionType")
@@ -111,7 +117,11 @@ class ClaudePlan(Provider):
             oauth["expiresAt"] = int((time.time() + float(data.get("expires_in") or 3600)) * 1000)
             if isinstance(data.get("scope"), str):
                 oauth["scopes"] = data["scope"].split()
-            self._write_creds(creds)
+            try:
+                self._write_creds(creds)
+            except ProviderError:
+                self._unsaved = oauth  # 새 토큰을 버리지 않고 기억해 두었다가 다시 저장한다
+                raise
         except ProviderError:
             pass
         finally:
@@ -120,6 +130,25 @@ class ClaudePlan(Provider):
             except OSError:
                 pass
 
+    def _retry_unsaved(self, file_oauth):
+        """저장하지 못한 새 토큰이 있으면 파일에 다시 써 본다. 그새 Claude Code가 새로 로그인·갱신했으면
+        (파일의 refresh_token이 바뀜) 그쪽을 따른다. 쓰기에 실패해도 메모리의 새 토큰으로 조회는 계속한다."""
+        pending = self._unsaved
+        if self._expired(pending):
+            self._unsaved = None
+            return file_oauth
+        try:
+            creds = self._read_creds()
+            if creds["claudeAiOauth"].get("refreshToken") != file_oauth.get("refreshToken"):
+                self._unsaved = None
+                return creds["claudeAiOauth"]
+            creds["claudeAiOauth"] = pending
+            self._write_creds(creds)
+            self._unsaved = None
+        except ProviderError:
+            pass
+        return pending
+
     def _write_creds(self, creds):
         """임시 파일에 쓴 뒤 바꿔치기해서, 쓰는 도중 Claude Code가 반쯤 쓴 파일을 읽지 않게 한다."""
         path = self._path()
@@ -127,12 +156,22 @@ class ClaudePlan(Provider):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(creds, f, separators=(",", ":"))
-            os.replace(tmp, path)
+            # 갱신에 성공하면 옛 refresh_token은 무효가 될 수 있어서, 새 토큰을 잃지 않게 몇 번 다시 시도한다
+            # (Windows에서는 다른 프로그램·백신이 파일을 잠깐 열고 있으면 바꿔치기가 실패한다).
+            for attempt in range(WRITE_RETRIES):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    if attempt == WRITE_RETRIES - 1:
+                        raise
+                    time.sleep(0.5)
         except OSError:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+            raise ProviderError("새 토큰을 로그인 파일에 저장하지 못함 — 계속되면 claude → /login") from None
 
     def rows(self, data):
         rows = []

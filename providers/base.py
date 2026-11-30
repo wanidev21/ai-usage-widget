@@ -1,7 +1,7 @@
 """Provider 공통 타입과 헬퍼.
 
-새 AI 툴을 추가하려면 Provider를 상속해 fetch()에서 Row 목록을 돌려주고,
-providers/__init__.py의 REGISTRY에 등록하면 된다.
+새 AI 툴을 추가하려면 Provider를 상속해 `type`을 정하고 fetch()에서 Row 목록을 돌려주면 된다.
+providers/와 plugins/의 클래스는 providers/__init__.py의 discover()가 자동으로 REGISTRY에 등록한다.
 """
 import json
 import urllib.error

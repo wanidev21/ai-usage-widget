@@ -93,7 +93,10 @@ def _grpc_web_message(blob):
 
 
 def decode_credits(blob):
-    config = _fields(_first(_fields(_grpc_web_message(blob)), 1, b""))
+    raw = _first(_fields(_grpc_web_message(blob)), 1)
+    if raw is None:  # 설정 메시지 자체가 없으면 0%로 오인하지 않는다 (사용량 0%는 필드만 빠지고 메시지는 있음)
+        raise ValueError("credits config 없음")
+    config = _fields(raw)
     period = _fields(_first(config, 8, b""))
     return {
         "percent": _float(_first(config, 1)),

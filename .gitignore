@@ -3,6 +3,8 @@ config.json
 state.json
 data/
 widget.log
+widget.log.1
+*.tmp
 grok_web_latest.json
 
 __pycache__/

@@ -22,6 +22,8 @@ NAME_RE = re.compile(r"^/push/([a-z0-9_-]{1,40})$")
 _lock = threading.Lock()
 _server = None
 _server_error = None
+_failed_at = 0.0
+RETRY_SECS = 60
 on_receive = None  # 데이터를 저장한 뒤 수신 스레드에서 on_receive(name)을 부른다 (위젯이 해당 워커를 바로 깨움)
 
 
@@ -61,15 +63,19 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def ensure_server(port=DEFAULT_PORT):
-    """처음 호출될 때 한 번만 서버를 띄운다. 실패하면 오류 문자열을 돌려준다."""
-    global _server, _server_error
+    """서버가 없으면 띄운다. 실패하면 오류 문자열을 돌려주고, RETRY_SECS 뒤 다시 부르면 다시 시도한다
+    (다른 프로그램이 잠깐 포트를 잡고 있던 경우 위젯을 다시 켜지 않아도 풀리게).
+    한 번 뜬 서버는 프로세스가 끝날 때까지 유지하므로, port를 바꾸면 위젯을 다시 실행해야 한다."""
+    global _server, _server_error, _failed_at
     with _lock:
-        if _server is None and _server_error is None:
+        if _server is None and (_server_error is None or time.time() - _failed_at >= RETRY_SECS):
             try:
                 _server = ThreadingHTTPServer(("127.0.0.1", int(port)), _Handler)
                 threading.Thread(target=_server.serve_forever, daemon=True).start()
+                _server_error = None
             except OSError as e:
-                _server_error = f"포트 {port} 사용 불가: {e.strerror}"
+                _server_error = f"포트 {port} 사용 불가: {e.strerror} — 1분 뒤 다시 시도"
+                _failed_at = time.time()
     return _server_error
 
 

@@ -32,17 +32,21 @@ class Claude(Provider):
         self.plan = ClaudePlan(options)
         self.code = ClaudeCode(options)
         self.plan_interval = options.get("plan_interval", ClaudePlan.interval)
-        self._data, self._data_at, self._err, self._backoff = None, 0.0, None, 0
+        self._data, self._data_at, self._err, self._backoff, self._retry_at = None, 0.0, None, 0, 0.0
         try:
             with open(CACHE_PATH, encoding="utf-8") as f:
                 cache = json.load(f)
             self._data, self._data_at = cache["data"], float(cache["ts"])
             self.plan.title = cache.get("title") or self.plan.title
+            # 429로 기다리던 중에 위젯을 다시 켜거나 설정을 다시 불러와도 그 대기를 이어 간다
+            self._retry_at, self._backoff = float(cache.get("retry_at") or 0), int(cache.get("backoff") or 0)
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        self._next_at = self._data_at + self.plan_interval
+        self._next_at = max(self._data_at + self.plan_interval, self._retry_at)
 
     def invalidate(self):
+        if self._backoff:  # 429 백오프 중에는 ⟳로도 앞당기지 않는다 (앞당기면 제한이 더 길어짐)
+            return
         self._next_at = max(min(self._next_at, time.time()), self._data_at + MIN_REFRESH_SECS)
 
     def _refresh_plan(self, now):
@@ -52,16 +56,24 @@ class Claude(Provider):
             self._err = str(e)
             if e.status == 429:
                 self._backoff = min(max(self._backoff * 2, BACKOFF_SECS[0]), BACKOFF_SECS[1])
-                self._next_at = now + self._backoff
+                self._next_at = self._retry_at = now + self._backoff
+                self._save_cache()
             else:
                 self._next_at = now + MIN_REFRESH_SECS
             return
-        self._err, self._backoff = None, 0
+        self._err, self._backoff, self._retry_at = None, 0, 0.0
         self._next_at = now + self.plan_interval
+        self._save_cache()
+
+    def _save_cache(self):
+        """임시 파일에 쓴 뒤 바꿔치기 (쓰다 꺼져도 캐시가 반쪽으로 남지 않게)."""
+        tmp = CACHE_PATH + ".tmp"
         try:
             os.makedirs(bridge.DATA_DIR, exist_ok=True)
-            with open(CACHE_PATH, "w", encoding="utf-8") as f:
-                json.dump({"ts": now, "title": self.plan.title, "data": self._data}, f)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": self._data_at, "title": self.plan.title, "data": self._data,
+                           "retry_at": self._retry_at, "backoff": self._backoff}, f)
+            os.replace(tmp, CACHE_PATH)
         except OSError:
             pass
 

@@ -12,6 +12,7 @@ APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powersh
 SHOW_TOAST = r"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($xmlB64))
 $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
 $doc.LoadXml($xml)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show(
@@ -23,12 +24,18 @@ def show_toast(title, body):
     xml = ('<toast><visual><binding template="ToastGeneric">'
            f"<text>{escape(title)}</text><text>{escape(body)}</text>"
            "</binding></visual></toast>")
-    script = f"$appId = '{APP_ID}'\n$xml = @'\n{xml}\n'@\n{SHOW_TOAST}"
+    # 알림 글자(외부 push 데이터일 수 있음)를 스크립트 코드에 끼워 넣지 않고 base64 데이터로만 넘긴다.
+    # here-string에 넣으면 줄바꿈 뒤 '@ 같은 글자로 스크립트를 빠져나갈 수 있다.
+    xml_b64 = base64.b64encode(xml.encode("utf-8")).decode("ascii")
+    script = f"$appId = '{APP_ID}'\n$xmlB64 = '{xml_b64}'\n{SHOW_TOAST}"
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     subprocess.Popen(
         ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+RESET_DROP = 10  # 이만큼(%p) 넘게 내려가야 리셋으로 본다. 반올림·소수점 흔들림으로 같은 알림이 반복되지 않게
 
 
 class AlertTracker:
@@ -45,7 +52,7 @@ class AlertTracker:
             key = f"{section_key}|{row.label}"
             pct = float(row.percent)
             last = self.alerted.get(key, 0)
-            if pct < last:  # 리셋되어 내려감 → 현재 수준까지만 알린 것으로 간주
+            if pct < last - RESET_DROP:  # 리셋되어 크게 내려감 → 현재 수준까지만 알린 것으로 간주
                 last = max((t for t in self.thresholds if t <= pct), default=0)
             crossed = [t for t in self.thresholds if last < t <= pct]
             if crossed:
