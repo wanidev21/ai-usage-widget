@@ -140,6 +140,20 @@ function start() {
   poll();
 }
 
+// 로그인하면 3분을 기다리지 않고 바로 다시 읽는다. 로그인 중에는 쿠키가 여러 개 연달아 바뀌므로 잠깐 모았다가 한 번만 부른다.
+// 사이트를 쓰는 동안에도 쿠키는 자주 바뀌므로 이 경로로는 1분에 한 번까지만 부른다.
+let loginTimer = null;
+let lastCookiePoll = 0;
+chrome.cookies.onChanged.addListener(({ cookie, removed }) => {
+  if (removed || !/^(grok|chatgpt)\.com$/.test(cookie.domain.replace(/^\./, ""))) return;
+  if (Date.now() - lastCookiePoll < 60000) return;
+  clearTimeout(loginTimer);
+  loginTimer = setTimeout(() => {
+    lastCookiePoll = Date.now();
+    poll();
+  }, 5000);
+});
+
 chrome.runtime.onInstalled.addListener(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.alarms.onAlarm.addListener((a) => {

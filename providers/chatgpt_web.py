@@ -101,5 +101,5 @@ class ChatGPTWeb(Provider):
 
         age = time.time() - (self.updated_at or 0)
         if age > STALE_SECS:
-            rows.append(Row("", note=f"{int(age // 60)}분 전 데이터 — 크롬이 꺼져 있나요?"))
+            rows.append(Row("", note=f"{int(age // 60)}분 전 데이터 — 크롬이 꺼져 있거나, 확장이 지금 쓰는 크롬 프로필에 없나요?"))
         return rows
