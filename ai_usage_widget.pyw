@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import traceback
 
 import fullscreen
@@ -426,23 +427,45 @@ class SummaryView:
 
         font, bold = (FONT_DOCK, FONT_DOCK_BOLD) if docked else (FONT, FONT_BOLD)
         tight = {"bd": 0, "pady": 0} if docked else {}
+        for c in range(self.frame.grid_size()[0]):  # 지난 배치의 칸 최소 폭을 지운다
+            self.frame.grid_columnconfigure(c, minsize=0)
         for w in self.frame.winfo_children():
             w.destroy()
         self.frame.configure(bg=pal["bg"])
         self.key, self.flat, self.labels = key, flat, []
-        for i, item in enumerate(parts):
-            parent = self.frame
-            if docked:  # 작업표시줄 위에서는 폭을 줄이려고 시계처럼 두 줄로 쌓는다
-                parent = tk.Frame(self.frame, bg=pal["bg"])
-                parent.grid(row=i % 2, column=i // 2, sticky="w", padx=(0 if i < 2 else 10, 0))
-                self.bind_click(parent)
+        if docked:
+            self._render_grid(parts, font, bold, pal, tight)
+            return True
+        for item in parts:
             for text, is_bold, token, gap in item:
-                label = tk.Label(parent, text=text, font=bold if is_bold else font,
-                                 fg=resolve_color(token, pal), bg=pal["bg"], **tight)
+                label = tk.Label(self.frame, text=text, font=bold if is_bold else font,
+                                 fg=resolve_color(token, pal), bg=pal["bg"])
                 label.pack(side="left", padx=(gap, 4 if text == "·" else 0))
                 self.bind_click(label)
                 self.labels.append(label)
         return True
+
+    def _render_grid(self, parts, font, bold, pal, tight):
+        """작업표시줄 위에서는 폭을 줄이려고 시계처럼 두 줄로 쌓는다. 위아래 두 항목이 칸을 같이 써서
+        이름은 왼쪽, 숫자는 오른쪽 끝이 맞는다. 숫자 칸은 최소 "100%" 폭이라 자릿수가 바뀌어도 흔들리지 않는다."""
+        col = 0
+        for first in range(0, len(parts), 2):
+            pair = parts[first:first + 2]
+            for r, item in enumerate(pair):
+                for j, (text, is_bold, token, gap) in enumerate(item):
+                    f = bold if is_bold else font
+                    number = token not in ("label", "muted")
+                    pad = gap + (10 if first and j == 0 else 0)
+                    label = tk.Label(self.frame, text=text, font=f, fg=resolve_color(token, pal),
+                                     bg=pal["bg"], **tight)
+                    label.grid(row=r, column=col + j, sticky="e" if number else "w", padx=(pad, 0))
+                    if number:
+                        width = pad + tkfont.Font(font=f).measure("100%")
+                        if width > int(self.frame.grid_columnconfigure(col + j, "minsize")):
+                            self.frame.grid_columnconfigure(col + j, minsize=width)
+                    self.bind_click(label)
+                    self.labels.append(label)
+            col += max(len(item) for item in pair)
 
 
 class DockMirror:
