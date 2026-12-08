@@ -84,8 +84,10 @@ class ChatGPTWeb(Provider):
         if err:
             raise ProviderError(err)
         data = bridge.read(self.bridge_name)
-        if data is None or "usage" not in data and data.get("ok"):
-            raise ProviderError("크롬 확장 연결 대기 중 (확장을 1.4.0으로 새로고침하세요)")
+        if data is None:
+            raise ProviderError("받은 데이터 없음: 크롬에 grok_extension 확장을 설치하고 chatgpt.com에 로그인하세요 (README)")
+        if "usage" not in data and data.get("ok"):
+            raise ProviderError("옛 확장이 보낸 데이터: chrome://extensions에서 이 확장의 ⟳를 누르세요")
         if not data.get("ok"):
             raise ProviderError(data.get("error") or "chatgpt.com 사용량을 읽지 못함")
 

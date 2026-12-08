@@ -51,7 +51,9 @@ GREEN, AMBER, RED = "#4caf7a", "#e0a030", "#e05252"
 FONT = ("Malgun Gothic", 9)
 FONT_BOLD = ("Malgun Gothic", 9, "bold")
 FONT_SMALL = ("Malgun Gothic", 8)
-FONT_SMALL_BOLD = ("Malgun Gothic", 8, "bold")
+# 작업표시줄 위 두 줄 요약. 글자 위아래 여백을 없애(bd=0, pady=0) 10pt 두 줄이 60px 작업표시줄에 들어간다(실측 50px)
+FONT_DOCK = ("Malgun Gothic", 10)
+FONT_DOCK_BOLD = ("Malgun Gothic", 10, "bold")
 BAR_W, BAR_H = 150, 6
 DOCK_COLLAPSE_SECS = 10  # 작업표시줄에서 펼친 창은 마우스가 이만큼 벗어나 있으면 다시 접는다
 DOCK_TICK_MS = 1000      # 작업표시줄 모드 감시 간격
@@ -78,6 +80,14 @@ def load_config():
     return cfg
 
 
+def provider_entries(cfg):
+    """config의 providers 중 dict이고 type이 문자열인 항목. 손으로 고치다 형식이 틀려도 위젯·메뉴가 죽지 않게."""
+    items = cfg.get("providers") if isinstance(cfg, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [p for p in items if isinstance(p, dict) and isinstance(p.get("type"), str)]
+
+
 def save_json(path, data):
     """임시 파일에 다 쓴 뒤 바꿔치기한다. 쓰는 도중 꺼져도 state.json이 반쪽짜리로 남아
     창 위치·알림 기록이 통째로 사라지지 않게. 실패해도(백신이 잠깐 잠근 경우 등) 위젯은 계속 돈다."""
@@ -86,8 +96,10 @@ def save_json(path, data):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
+        return True
     except OSError:
         log_exception()
+        return False
 
 
 def log(text):
@@ -128,14 +140,53 @@ def _rgb(hex_color):
     return tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
 
 
+# 작업표시줄 위 숫자(%) 색. 눈에 띄게 채도가 높은 색에서 시작해, 배경과 대비가 모자라면 그만큼만 어둡게/밝게 한다.
+VIVID_ON_LIGHT = ("#00a046", "#e07800", "#e0201b")
+VIVID_ON_DARK = ("#3ee07a", "#ffb321", "#ff5c5c")
+MIN_CONTRAST = 3.5  # 작고 굵은 숫자가 작업표시줄 위에서 또렷이 읽히는 정도
+
+
+def _luminance(rgb):
+    def ch(c):
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (ch(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b):
+    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def _mix(a, b, t):
+    """a에서 b 쪽으로 t(0~1)만큼 섞은 색."""
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def readable(color, bg, toward):
+    """color를 bg 위에서 MIN_CONTRAST 이상이 될 때까지 toward(검정/흰색) 쪽으로 조금씩 옮긴다."""
+    for step in range(21):
+        c = _mix(color, toward, step / 20)
+        if contrast(c, bg) >= MIN_CONTRAST:
+            return c
+    return toward
+
+
 def palette_from_rgb(rgb):
     """작업표시줄에서 읽은 색을 배경으로 쓰는 팔레트. 글자만 작업표시줄 위에 떠 있는 것처럼 보이게 한다.
-    글자색은 배경 밝기로 고르고, 흐린 글자는 글자색과 배경을 섞어 만든다."""
-    light = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > 140
+    글자색은 배경 밝기로 고른다. AI 이름(label)은 글자색에 가깝게 또렷하게, 오래된 값(muted)은 배경 쪽으로 흐리게,
+    숫자(%)는 선명한 초록·주황·빨강을 배경 대비가 충분하도록 맞춰 쓴다."""
+    rgb = tuple(rgb)
+    light = contrast((0, 0, 0), rgb) >= contrast((255, 255, 255), rgb)  # 검정 글자가 더 잘 보이는 배경
     base = LIGHT if light else DARK
     fg = _rgb(base["fg"])
-    muted = tuple(round(f * 0.55 + b * 0.45) for f, b in zip(fg, rgb))
-    return {"bg": _hex(rgb), "fg": base["fg"], "muted": _hex(muted), "border": _hex(rgb), "bars": base["bars"]}
+    toward = (0, 0, 0) if light else (255, 255, 255)
+    label = _mix(fg, rgb, 0.2)
+    muted = _mix(fg, rgb, 0.45)
+    bars = tuple(_hex(readable(_rgb(c), rgb, toward)) for c in (VIVID_ON_LIGHT if light else VIVID_ON_DARK))
+    return {"bg": _hex(rgb), "fg": base["fg"], "label": _hex(label), "muted": _hex(muted),
+            "border": _hex(rgb), "bars": bars}
 
 
 def sample_taskbar_rgb(bar, win):
@@ -170,6 +221,15 @@ def dock_geometry(right, point, w, h, mini):
     if right is None:
         tray = fullscreen.tray_left(mon)
         right = tray - 8 if tray is not None else mon.right - 200
+        if bar is not None:  # 처음 자리: 작업표시줄에 올라간 다른 프로그램 창(PC 모니터 위젯 등)과 겹치면 그 왼쪽으로
+            others, start = fullscreen.taskbar_occupants(bar), right
+            for _ in range(len(others)):
+                hit = [o for o in others if o[0] < right and o[2] > right - w]
+                if not hit:
+                    break
+                right = min(o[0] for o in hit) - 8
+            if right - w < max(bar[0], mon.left):  # 왼쪽에 빈자리가 없으면 원래 자리(겹치면 사용자가 끌어 옮김)
+                right = start
     x = max(mon.left, min(right - w, mon.right - w))
     # 작업 영역이 모니터 전체 = 작업표시줄이 자리를 차지하지 않음 = 자동 숨김 (또는 작업표시줄 없음)
     auto_hide = (work.left, work.top, work.right, work.bottom) == (mon.left, mon.top, mon.right, mon.bottom)
@@ -338,6 +398,8 @@ def resolve_color(token, pal):
     """요약 글자의 색 토큰 → 실제 색. 창마다 팔레트(작업표시줄 색)가 달라서 색은 그릴 때 정한다."""
     if token == "fg":
         return pal["fg"]
+    if token == "label":  # AI 이름. 작업표시줄 위에서는 또렷하게, 펼친 창·떠 있는 요약에서는 예전처럼 흐리게
+        return pal.get("label", pal["muted"])
     if isinstance(token, tuple):  # ("pct", 사용률)
         return bar_color(token[1], pal)
     return pal["muted"]  # "muted", "stale"
@@ -362,7 +424,8 @@ class SummaryView:
             self.flat = flat
             return False
 
-        font, bold = (FONT_SMALL, FONT_SMALL_BOLD) if docked else (FONT, FONT_BOLD)
+        font, bold = (FONT_DOCK, FONT_DOCK_BOLD) if docked else (FONT, FONT_BOLD)
+        tight = {"bd": 0, "pady": 0} if docked else {}
         for w in self.frame.winfo_children():
             w.destroy()
         self.frame.configure(bg=pal["bg"])
@@ -375,7 +438,7 @@ class SummaryView:
                 self.bind_click(parent)
             for text, is_bold, token, gap in item:
                 label = tk.Label(parent, text=text, font=bold if is_bold else font,
-                                 fg=resolve_color(token, pal), bg=pal["bg"])
+                                 fg=resolve_color(token, pal), bg=pal["bg"], **tight)
                 label.pack(side="left", padx=(gap, 4 if text == "·" else 0))
                 self.bind_click(label)
                 self.labels.append(label)
@@ -503,7 +566,7 @@ class Widget:
         self.startup = tk.BooleanVar(value=os.path.exists(STARTUP_PATH))
         self.alerts_on = tk.BooleanVar()
         self.auto_hide = tk.BooleanVar(value=self.state.get("auto_hide", True))
-        self.dock = tk.BooleanVar(value=self.state.get("dock", False))
+        self.dock = tk.BooleanVar(value=self.state.get("dock", True))  # 기본: 작게 내리면 작업표시줄에 붙는다
         self.dock_away_since = None  # 펼친 창에서 마우스가 벗어난 시각
         self.dock_had_focus = False  # 펼친 뒤 위젯이 포커스를 받은 적이 있는지 (다른 창을 누르면 접기 위해)
         self.bar_hidden = False      # 자동 숨김 작업표시줄이 내려가 있어 위젯도 숨겨야 함
@@ -551,8 +614,8 @@ class Widget:
         for w in self.workers:
             w.alive = False
             w.wake.set()
-        for s in self.sections:
-            s.frame.destroy()
+        for child in self.content.winfo_children():  # 섹션과 "켜세요" 안내까지 모두 지운다
+            child.destroy()
         self.workers, self.sections = [], []
         self.queue = queue.Queue()
 
@@ -562,8 +625,12 @@ class Widget:
             log(f"플러그인 {fname} 로드 실패\n{err}")
 
         collapsed = set(self.state.get("collapsed", []))
-        entries = [p for p in cfg.get("providers") or [] if isinstance(p, dict)]
-        for i, opts in enumerate(p for p in entries if p.get("enabled", True)):
+        entries = provider_entries(cfg)
+        # 섹션 키는 providers 목록 전체 안의 순번이다. 켜진 것만 세면 하나를 끌 때 뒤쪽 키가 밀려
+        # 접힘·알림 기록이 다른 섹션에 붙는다.
+        for i, opts in enumerate(entries):
+            if not opts.get("enabled", True):
+                continue
             cls = providers.REGISTRY.get(opts.get("type"))
             if cls is None:
                 log(f"알 수 없는 프로바이더 type: {opts.get('type')!r} (config.json 확인)")
@@ -581,8 +648,43 @@ class Widget:
             self.workers.append(worker)
             worker.start()
         if not self.sections:
-            tk.Label(self.content, text="우클릭 → 설정 열기에서 프로바이더를 켜세요", font=FONT_SMALL,
+            tk.Label(self.content, text="우클릭 → 표시할 AI에서 볼 항목을 켜세요", font=FONT_SMALL,
                      fg=MUTED, bg=BG).pack(pady=8)
+        self._update_summary()  # 끈 AI의 값이 접힌 요약에 남지 않게 바로 다시 그린다
+
+    def _provider_menu(self, parent):
+        """config.json의 providers 항목마다 체크 메뉴를 만든다. 고르면 enabled를 바꿔 저장하고 다시 불러온다."""
+        m = tk.Menu(parent, tearoff=0)
+        entries = provider_entries(load_json(CONFIG_PATH, None))
+        if not entries:
+            m.add_command(label="config.json을 읽지 못함 (설정 열기로 확인)", state="disabled")
+            return m, []
+        seen, keep = {}, []
+        for j, opts in enumerate(entries):
+            typ = opts.get("type")
+            cls = providers.REGISTRY.get(typ)
+            label = cls.title if cls else f"{typ} (알 수 없는 type)"
+            seen[label] = seen.get(label, 0) + 1
+            if seen[label] > 1:
+                label += f" ({seen[label]})"
+            var = tk.BooleanVar(value=bool(opts.get("enabled", True)))
+            keep.append(var)  # 메뉴가 떠 있는 동안 변수가 사라지지 않게
+            m.add_checkbutton(label=label, variable=var, state="normal" if cls else "disabled",
+                              command=lambda j=j, typ=typ, var=var: self._set_provider_enabled(j, typ, var.get()))
+        return m, keep
+
+    def _set_provider_enabled(self, j, typ, on):
+        cfg = load_json(CONFIG_PATH, None)
+        if not isinstance(cfg, dict):  # 깨진 파일을 기본값으로 덮어써 키를 날리지 않게
+            log("config.json을 읽지 못해 표시할 AI를 바꾸지 않음 (JSON 형식 확인)")
+            return
+        entries = provider_entries(cfg)
+        if not 0 <= j < len(entries) or entries[j]["type"] != typ:  # 메뉴를 연 사이 파일이 바뀜
+            log("config.json이 바뀌어 표시할 AI를 바꾸지 않음 (메뉴를 다시 열어 주세요)")
+            return
+        entries[j]["enabled"] = bool(on)
+        if save_json(CONFIG_PATH, cfg):
+            self.load()
 
     def _can_toggle(self, key, event):
         if self.drag and self.drag[2]:
@@ -689,7 +791,7 @@ class Widget:
 
     def fallback_palette(self):
         """작업표시줄 색을 아직 못 읽었을 때 (Windows 테마의 밝게/어둡게로 대신)."""
-        return LIGHT if self.light_bar else DARK
+        return palette_from_rgb(_rgb((LIGHT if self.light_bar else DARK)["bg"]))
 
     def _home_monitor_key(self):
         right, y = self.state.get("dock_right"), self.state.get("dock_y")
@@ -736,12 +838,15 @@ class Widget:
         focused = fullscreen.foreground() in {self.hwnd, *(m.hwnd for m in self.mirrors.values())}
         self.dock_had_focus = self.dock_had_focus or focused
         now = time.monotonic()
+        if self.dock_had_focus and not focused:  # Alt+Tab처럼 마우스가 창 위에 있어도 포커스가 떠나면 접는다
+            self.toggle_mini()
+            return
         if inside:
             self.dock_away_since = None
             return
         if self.dock_away_since is None:
             self.dock_away_since = now
-        if (self.dock_had_focus and not focused) or now - self.dock_away_since >= DOCK_COLLAPSE_SECS:
+        if now - self.dock_away_since >= DOCK_COLLAPSE_SECS:
             self.toggle_mini()
 
     def _pointer_inside(self):
@@ -821,10 +926,10 @@ class Widget:
             def token(p):
                 return "stale" if stale else ("pct", float(p)) if p is not None else "fg"
             item = [("·", False, "muted", 4)] if i and not docked else []
-            item += [(name, False, "muted", 0), (value, True, token(pct), 3)]
+            item += [(name, False, "label", 0), (value, True, token(pct), 3)]
             for extra in extras:
                 if isinstance(extra.mini, str):
-                    item.append((extra.mini, False, "muted", 4))
+                    item.append((extra.mini, False, "label", 4))
                 item.append((extra.value, False, token(extra.percent), 3))
             parts.append(item)
         return parts
@@ -951,8 +1056,9 @@ class Widget:
             right, point = self.expand_anchor[0], self.expand_anchor[1]
         else:
             right = self.state.get("dock_right") if right is None else right
-            point = (right - w // 2 if right is not None else self.root.winfo_x(),
-                     self.state.get("dock_y", self.root.winfo_y()))
+            # 처음 붙일 때(dock 좌표 없음)는 떠 있던 창의 저장 위치가 있는 모니터를 쓴다
+            point = (right - w // 2 if right is not None else self.state.get("x", self.root.winfo_x()) + 20,
+                     self.state.get("dock_y", self.state.get("y", self.root.winfo_y()) + 10))
         g = dock_geometry(right, point, w, h, self.mini)
         if not anchored:
             self.state["dock_right"], self.state["dock_y"] = g.x + w, g.mon.top + 10
@@ -1009,6 +1115,8 @@ class Widget:
         m.add_cascade(label="투명도 (휠로도 조절)", menu=op)
         m.add_command(label="펼치기" if self.mini else "최소화", command=self.toggle_mini)
         m.add_separator()
+        pm, _vars = self._provider_menu(m)
+        m.add_cascade(label="표시할 AI", menu=pm)
         m.add_command(label="설정 열기 (config.json)", command=lambda: os.startfile(CONFIG_PATH))
         m.add_command(label="설정 다시 불러오기", command=self.load)
         thresholds = "·".join(str(t) for t in self.alerts.thresholds)

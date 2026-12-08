@@ -4,6 +4,7 @@
 최대화한 일반 창은 작업표시줄이 보이므로 전체화면으로 치지 않는다(모니터 전체를 덮어야 함).
 """
 import ctypes
+import os
 import ctypes.wintypes as W
 
 user32 = ctypes.windll.user32
@@ -15,6 +16,45 @@ class _MonitorInfo(ctypes.Structure):
     _fields_ = [("cbSize", W.DWORD), ("rcMonitor", W.RECT), ("rcWork", W.RECT), ("dwFlags", W.DWORD)]
 
 
+class _MonitorInfoEx(_MonitorInfo):
+    _fields_ = [("szDevice", W.WCHAR * 32)]
+
+
+class _DevMode(ctypes.Structure):
+    # DEVMODEW의 공용체는 화면 장치에 쓰는 멤버로 선언한다.
+    _fields_ = [
+        ("dmDeviceName", W.WCHAR * 32),
+        ("dmSpecVersion", W.WORD),
+        ("dmDriverVersion", W.WORD),
+        ("dmSize", W.WORD),
+        ("dmDriverExtra", W.WORD),
+        ("dmFields", W.DWORD),
+        ("dmPosition", W.POINT),
+        ("dmDisplayOrientation", W.DWORD),
+        ("dmDisplayFixedOutput", W.DWORD),
+        ("dmColor", W.SHORT),
+        ("dmDuplex", W.SHORT),
+        ("dmYResolution", W.SHORT),
+        ("dmTTOption", W.SHORT),
+        ("dmCollate", W.SHORT),
+        ("dmFormName", W.WCHAR * 32),
+        ("dmLogPixels", W.WORD),
+        ("dmBitsPerPel", W.DWORD),
+        ("dmPelsWidth", W.DWORD),
+        ("dmPelsHeight", W.DWORD),
+        ("dmDisplayFlags", W.DWORD),
+        ("dmDisplayFrequency", W.DWORD),
+        ("dmICMMethod", W.DWORD),
+        ("dmICMIntent", W.DWORD),
+        ("dmMediaType", W.DWORD),
+        ("dmDitherType", W.DWORD),
+        ("dmReserved1", W.DWORD),
+        ("dmReserved2", W.DWORD),
+        ("dmPanningWidth", W.DWORD),
+        ("dmPanningHeight", W.DWORD),
+    ]
+
+
 # user32 함수 선언은 프로세스 전체에서 공유되므로 이 모듈 한 곳에서만 한다
 user32.GetForegroundWindow.restype = W.HWND
 user32.MonitorFromWindow.argtypes = [W.HWND, W.DWORD]
@@ -22,6 +62,9 @@ user32.MonitorFromWindow.restype = W.HMONITOR
 user32.MonitorFromPoint.argtypes = [W.POINT, W.DWORD]
 user32.MonitorFromPoint.restype = W.HMONITOR
 user32.GetMonitorInfoW.argtypes = [W.HMONITOR, ctypes.POINTER(_MonitorInfo)]
+user32.GetMonitorInfoW.restype = W.BOOL
+user32.EnumDisplaySettingsW.argtypes = [W.LPCWSTR, W.DWORD, ctypes.POINTER(_DevMode)]
+user32.EnumDisplaySettingsW.restype = W.BOOL
 user32.GetAncestor.argtypes = [W.HWND, ctypes.c_uint]
 user32.GetAncestor.restype = W.HWND
 user32.SetWindowPos.argtypes = [W.HWND, W.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
@@ -42,6 +85,10 @@ user32.IsWindow.argtypes = [W.HWND]
 user32.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
 _MONITORENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, W.HMONITOR, W.HDC, ctypes.POINTER(W.RECT), W.LPARAM)
 user32.EnumDisplayMonitors.argtypes = [W.HDC, ctypes.POINTER(W.RECT), _MONITORENUMPROC, W.LPARAM]
+_WNDENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+user32.EnumWindows.argtypes = [_WNDENUMPROC, W.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
+user32.GetWindowThreadProcessId.restype = W.DWORD
 user32.GetDC.argtypes = [W.HWND]
 user32.GetDC.restype = W.HDC
 user32.ReleaseDC.argtypes = [W.HWND, W.HDC]
@@ -67,11 +114,14 @@ class _BitmapInfoHeader(ctypes.Structure):
                 ("biClrImportant", W.DWORD)]
 
 MONITOR_DEFAULTTONEAREST = 2
+ENUM_CURRENT_SETTINGS = 0xFFFFFFFF
 GA_ROOT = 2
 GW_HWNDPREV = 3
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 TASKBAR_CLASSES = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x20
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 HWND_TOPMOST = W.HWND(-1)
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x1, 0x2, 0x10, 0x40
@@ -162,27 +212,51 @@ def taskbar(mon):
     return False, None
 
 
+def _physical_row(left, top, width):
+    """시작점이 속한 모니터 기준으로 화면 DC에 쓸 물리 좌표와 폭을 구한다."""
+    monitor = user32.MonitorFromPoint(W.POINT(left, top), 0)
+    info = _MonitorInfoEx(cbSize=ctypes.sizeof(_MonitorInfoEx))
+    if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)) or not info.szDevice:
+        return left, top, width
+    mode = _DevMode(dmSize=ctypes.sizeof(_DevMode))
+    if not user32.EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, ctypes.byref(mode)):
+        return left, top, width
+    mon = info.rcMonitor
+    logical_width, logical_height = mon.right - mon.left, mon.bottom - mon.top
+    if min(logical_width, logical_height, mode.dmPelsWidth, mode.dmPelsHeight) <= 0:
+        return left, top, width
+    # 모니터 원점을 기준으로 배율을 적용하고, 물리 원점으로 옮긴다.
+    x = (left - mon.left) * mode.dmPelsWidth // logical_width
+    y = (top - mon.top) * mode.dmPelsHeight // logical_height
+    end = (left - mon.left + width) * mode.dmPelsWidth // logical_width
+    return mode.dmPosition.x + x, mode.dmPosition.y + y, max(1, end - x)
+
+
 def grab_row(left, top, width):
     """화면의 한 줄(가로 width 픽셀)을 [(r, g, b)]로 읽는다. 실패하면 []."""
     if width <= 0:
         return []
+    left, top, physical_width = _physical_row(left, top, width)
     hdc = user32.GetDC(None)
     if not hdc:
         return []
     mdc = gdi32.CreateCompatibleDC(hdc)
-    bmp = gdi32.CreateCompatibleBitmap(hdc, width, 1)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, physical_width, 1)
     old = gdi32.SelectObject(mdc, bmp)
     try:
-        gdi32.BitBlt(mdc, 0, 0, width, 1, hdc, left, top, SRCCOPY)
-        bmi = _BitmapInfoHeader(biSize=ctypes.sizeof(_BitmapInfoHeader), biWidth=width, biHeight=-1,
+        if not gdi32.BitBlt(mdc, 0, 0, physical_width, 1, hdc, left, top, SRCCOPY):
+            return []
+        bmi = _BitmapInfoHeader(biSize=ctypes.sizeof(_BitmapInfoHeader), biWidth=physical_width, biHeight=-1,
                                 biPlanes=1, biBitCount=32, biCompression=0)
-        buf = ctypes.create_string_buffer(width * 4)
+        buf = ctypes.create_string_buffer(physical_width * 4)
         gdi32.SelectObject(mdc, old)  # GetDIBits 전에 비트맵을 DC에서 빼야 한다
         old = None
         if not gdi32.GetDIBits(mdc, bmp, 0, 1, buf, ctypes.byref(bmi), 0):
             return []
         raw = buf.raw
-        return [(raw[i + 2], raw[i + 1], raw[i]) for i in range(0, len(raw), 4)]  # BGRA → RGB
+        # 호출자가 픽셀 인덱스를 논리 x 좌표로 쓰므로 요청한 개수로 다시 표본을 뽑는다.
+        offsets = (4 * (i * physical_width // width) for i in range(width))
+        return [(raw[i + 2], raw[i + 1], raw[i]) for i in offsets]  # BGRA → RGB
     finally:
         if old:
             gdi32.SelectObject(mdc, old)
@@ -213,6 +287,38 @@ def toplevel(hwnd):
 
 def monitor_of(hwnd):
     return user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+
+
+def taskbar_occupants(bar):
+    """작업표시줄 bar(left, top, right, bottom) 안에 올라가 있는 다른 프로그램의 창(PC 모니터 위젯 등) 사각형 목록.
+    작업표시줄 모드의 기본 위치가 이런 창과 겹치지 않게 쓴다. 이 프로세스의 창과 작업표시줄 자신은 뺀다."""
+    me = os.getpid()
+    found = []
+
+    def visit(hwnd, _):
+        try:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd) or _cloaked(hwnd):
+                return True
+            pid = W.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == me or _class_name(hwnd) in IGNORED_CLASSES | {"tooltips_class32"}:
+                return True
+            if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT:  # 클릭이 통과하는 오버레이
+                return True
+            r = _rect(hwnd)
+            # 작업표시줄 두께 안에 들어 있고(위아래 2px 허용) 작업표시줄 폭의 절반보다 작은 창만
+            if (r.right > r.left and r.top >= bar[1] - 2 and r.bottom <= bar[3] + 2
+                    and r.right > bar[0] and r.left < bar[2] and r.right - r.left < (bar[2] - bar[0]) // 2):
+                found.append((r.left, r.top, r.right, r.bottom))
+        except Exception:  # noqa: BLE001 — 창 하나를 못 읽어도 나머지는 본다
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(_WNDENUMPROC(visit), 0)
+    except OSError:
+        return []
+    return found
 
 
 def _cloaked(hwnd):
