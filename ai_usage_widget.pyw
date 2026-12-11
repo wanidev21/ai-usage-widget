@@ -44,6 +44,7 @@ DEFAULT_CONFIG = {
         {"type": "openai_api", "enabled": False, "interval": 600, "admin_key": "", "monthly_budget_usd": 0},
         {"type": "xai_api", "enabled": False, "interval": 600, "management_key": "", "team_id": "",
          "timezone": "Asia/Seoul"},
+        {"type": "antigravity", "enabled": True},
     ],
 }
 

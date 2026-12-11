@@ -53,6 +53,8 @@ providers/
   chatgpt_web.py      type "chatgpt_web": /backend-api/wham/usage 응답에서 used_percent 창을 찾아 표시
   web_usage.py        type "gemini_web": 사용량 화면 글자를 parse_limits()로 해석
   push.py             type "push": 외부가 보낸 rows를 그대로 표시
+  antigravity.py      type "antigravity": ~/.gemini/antigravity/daemon/hub_*.json의 포트·CSRF 토큰으로 로컬 language server
+                      GetUserStatus 조회(127.0.0.1만). 같은 한도 모델은 묶음. 꺼져 있으면 data/antigravity.json 캐시
   anthropic_api.py / openai_api.py / xai_api.py   Admin/Management 키로 API 비용 조회
 plugins/_example.py   새 프로바이더 템플릿(`_`로 시작하므로 로드되지 않음)
 grok_extension/       크롬 MV3 확장(background.js, usage_page.js, manifest.json)
@@ -154,7 +156,7 @@ grok_extension/       크롬 MV3 확장(background.js, usage_page.js, manifest.j
 ### 외부 서비스
 - **Claude 플랜 API(429)**: 조회 간격을 줄이거나 캐시(`data/claude_plan.json`)를 우회하지 않는다. `MIN_REFRESH_SECS=60`, 백오프 5→30분. 백오프 중에는 ⟳로도 앞당기지 않고, 대기 시각(`retry_at`)은 캐시에 저장해 재시작·다시 불러오기에도 이어 간다.
 - **Claude 토큰 갱신**: `claude auth status`로는 만료 토큰이 갱신되지 않는다(확인됨). 위젯이 `~/.claude/oauth_refresh.lock`(디렉터리)을 잡고 파일을 다시 읽어 아직 만료일 때만 갱신한다. 2분 넘은 잠금은 비정상 종료로 보고 지운다. 갱신 후 파일 쓰기에 실패하면 새 토큰을 메모리(`_unsaved`)에 두고 다음 조회 때 다시 저장한다(옛 refresh_token은 무효가 될 수 있다).
-- **비공식 엔드포인트**: Claude `/api/oauth/usage`, Grok `GetGrokCreditsConfig`(protobuf 필드 번호는 `grok_web.decode_credits`), ChatGPT `wham/usage`, Gemini 화면 문구(`web_usage.parse_limits`)는 예고 없이 바뀔 수 있다. 확장은 원본만 넘기고 해석은 위젯이 한다.
+- **비공식 엔드포인트**: Claude `/api/oauth/usage`, Grok `GetGrokCreditsConfig`(protobuf 필드 번호는 `grok_web.decode_credits`), ChatGPT `wham/usage`, Gemini 화면 문구(`web_usage.parse_limits`), Antigravity language server `GetUserStatus`(2.39부터 CSRF 토큰이 실행 인자에 없고 hub 파일에만 있음)는 예고 없이 바뀔 수 있다. 확장은 원본만 넘기고 해석은 위젯이 한다.
 
 ### 보안
 - `bridge`는 `127.0.0.1`에만 바인드하고, `X-Usage-Widget: 1` 헤더가 없으면 403을 돌려준다(커스텀 헤더 → CORS 사전 요청 → 응답하지 않으므로 웹페이지가 못 보냄). push id는 `^[a-z0-9_-]{1,40}$`, 본문은 256KB 이하. **이 검사들을 약화하지 않는다.**

@@ -48,6 +48,10 @@
       "management_key": "",
       "team_id": "",
       "timezone": "Asia/Seoul"
+    },
+    {
+      "type": "antigravity",
+      "enabled": true
     }
   ]
 }

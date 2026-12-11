@@ -3,7 +3,7 @@
 여러 AI 서비스의 **남은 사용량을 작업 표시줄에서 한눈에** 보는 Windows용 위젯입니다.
 Python 표준 라이브러리(tkinter)만 사용하며, 새 AI는 플러그인 파일 하나로 추가할 수 있습니다.
 
-> **English:** A Windows widget that shows your AI usage limits (Claude plan & Claude Code, ChatGPT Codex, Gemini, Grok app, Anthropic / OpenAI / xAI API costs) right on the taskbar, with threshold notifications. Pure Python (tkinter), no dependencies, extensible via drop-in plugins. UI text is Korean.
+> **English:** A Windows widget that shows your AI usage limits (Claude plan & Claude Code, ChatGPT Codex, Gemini, Grok app, Google Antigravity, Anthropic / OpenAI / xAI API costs) right on the taskbar, with threshold notifications. Pure Python (tkinter), no dependencies, extensible via drop-in plugins. UI text is Korean.
 
 ## 왜 만들었나
 
@@ -38,6 +38,7 @@ Claude, ChatGPT, Gemini 같은 AI 툴을 여러 개 쓰면 "이번 5시간·이�
 3. **실행:** 폴더의 `ai_usage_widget.pyw`를 더블클릭합니다. 작업 표시줄 시계 왼쪽에 요약이 나타납니다.
 4. **볼 AI 고르기:** 요약을 우클릭 → **표시할 AI**에서 쓰는 서비스만 체크합니다.
    - **Claude:** Claude Code에 로그인되어 있으면(`~/.claude/.credentials.json`) 바로 표시됩니다.
+   - **Google Antigravity:** Antigravity 앱이 켜져 있으면 바로 표시됩니다(설정 필요 없음) → [Antigravity](#google-antigravity)
    - **ChatGPT · Gemini · Grok:** 크롬 확장이 필요합니다 → [크롬 확장 설치](#grok--gemini--chatgpt--크롬-확장-설치-한-번만)
    - **API 비용(Anthropic · OpenAI · xAI):** 관리자 키가 필요합니다 → [API 키 설정](#api-키-설정)
 5. **부팅 시 자동 실행(선택):** 우클릭 → **Windows 시작 시 실행**을 켭니다.
@@ -93,6 +94,7 @@ Claude, ChatGPT, Gemini 같은 AI 툴을 여러 개 쓰면 "이번 5시간·이�
 | Claude (`claude`) | 플랜 한도: 세션(5시간)·주간 %, 리셋 시간, 추가 사용 크레딧 (챗과 Claude Code 공용) | Claude Code 로그인 (자동으로 읽음) |
 | Grok 앱 (`grok_web`) | 주간 사용량 %, 리셋 시간, 제품별 비중(Imagine/Chat 등), 선불 크레딧 | 동봉된 크롬 확장 |
 | Gemini 앱 (`gemini_web`) | 현재 사용량(5시간마다 초기화)·주간 한도 %, 초기화 시각 | 동봉된 크롬 확장 |
+| Google Antigravity (`antigravity`) | 모델별 한도 %(같은 한도를 쓰는 모델은 한 줄로 묶음), 리셋 시간 | Antigravity 앱 실행 중 (자동으로 읽음) |
 | ChatGPT (`chatgpt_web`) | Codex·Work 등이 함께 쓰는 5시간·주간 한도 %, 리셋 시간 (**일반 채팅은 ChatGPT가 사용량을 보여 주지 않아 제외**) | 동봉된 크롬 확장 |
 | Anthropic API (`anthropic_api`) | 조직 API 비용 (오늘·이번 달, 예산 대비 %) | Admin API 키 |
 | OpenAI API (`openai_api`) | 조직 API 비용 (오늘·이번 달, 예산 대비 %) | Admin 키 |
@@ -123,6 +125,13 @@ Claude 섹션은 기본으로 한도만 보여 줍니다. `config.json`의 claud
 크롬이 꺼져 있으면 마지막 값이 유지되고, 15분이 지나면 "N분 전 데이터"로 표시됩니다.
 
 **크롬 프로필을 여러 개 쓰는 경우:** 확장은 설치한 프로필이 열려 있을 때만 동작합니다. 크롬은 켜져 있는데 "N분 전 데이터"가 뜨면, 지금 쓰는 프로필의 `chrome://extensions`에도 위 3단계로 확장을 로드하세요. 여러 프로필에 설치해도 위젯은 마지막으로 받은 값만 씁니다.
+
+### Google Antigravity
+
+Antigravity 앱이 켜질 때 함께 뜨는 로컬 language server에, 앱 설정 화면과 같은 요청(`GetUserStatus`)을 보내 모델별 남은 한도를 읽습니다. 접속 정보(포트와 일회용 토큰)는 Antigravity가 `~/.gemini/antigravity/daemon/hub_<포트>.json`에 남기는 파일에서 읽고, 요청은 이 PC 안(`127.0.0.1`)으로만 보냅니다. Google 계정 토큰은 쓰지 않습니다.
+
+- Antigravity가 꺼져 있으면 마지막 값을 "N분 전 값"으로 보여 줍니다. 그사이 리셋 시각이 지났으면 0%("리셋됨")로 표시합니다.
+- 기존 `config.json`에는 이 항목이 없으니, `"providers"` 목록 **맨 끝에** `{"type": "antigravity", "enabled": true}`를 추가하고 우클릭 → **설정 다시 불러오기**를 누르세요(중간에 넣으면 다른 섹션의 접힘·알림 기록이 밀립니다).
 
 ### API 키 설정
 
@@ -161,6 +170,7 @@ X-Usage-Widget: 1
 ## 알아둘 점
 
 - **비공식 경로:** Claude 플랜 한도와 Grok 앱 사용량은 각 서비스 웹/앱이 내부적으로 쓰는 엔드포인트를, ChatGPT도 내부 엔드포인트를, Gemini는 사용량 화면을 이용합니다. 서비스가 바뀌면 예고 없이 멈출 수 있습니다. 본인 계정의 사용량을 본인 PC에서 몇 분에 한 번 읽기만 하지만, 각 서비스 약관은 직접 확인하고 사용하세요. 이 프로젝트는 Anthropic, xAI, OpenAI, Google과 관계가 없습니다.
+- **Google Antigravity**는 앱 내부 language server의 비공식 인터페이스(2.39 기준)를 씁니다. Antigravity 업데이트로 바뀌면 "형식이 바뀐 듯함"이나 "요청을 거부함"이 표시될 수 있습니다.
 - **Gemini**는 사용량 화면의 글자를 읽어서 해석합니다(`providers/web_usage.py`). 화면 문구가 바뀌면 "형식이 바뀐 듯함"이 표시되며, 한국어·영어 화면만 해석합니다.
 - **Claude 요청 제한:** 플랜 한도 API는 너무 자주 부르면 일시적으로 막힙니다. 위젯은 마지막 값을 저장해 두고 재시작 때 그 값을 먼저 보여 주며, 막히면 5분~30분 간격으로 재시도하는 동안 "N분 전 데이터"를 표시합니다. 이 대기 시간은 ⟳ 버튼, 설정 다시 불러오기, 위젯 재시작으로도 앞당겨지지 않습니다.
 - **수신 포트(47321):** 다른 프로그램이 포트를 쓰고 있으면 확장 데이터 섹션에 "포트 사용 불가"가 표시되고, 1분마다 다시 시도합니다. `port`를 바꾼 뒤에는 위젯을 다시 실행해야 합니다.
